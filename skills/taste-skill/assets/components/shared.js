@@ -24,6 +24,11 @@
 import fx from '../effects/fx.js';
 
 export { fx };
+// "Play animation" / "Pause animation" in the page's language (<html lang>); English for any language not listed here
+const playLabel = (play, what = 'animation') => {
+  const de = typeof document !== 'undefined' && /^de\b/i.test(document.documentElement.lang || '');
+  return (de ? [what === 'animation' ? 'Animation' : what, play ? 'abspielen' : 'pausieren'] : [play ? 'Play' : 'Pause', what]).filter(Boolean).join(' ');
+};
 export const color = fx.color;
 
 const mqReduce = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -493,8 +498,8 @@ export function pauser(host, { label = 'animation', corner = 'br', at = host, in
     paused = v;
     host.classList.toggle('cx-paused', v);
     btn.classList.toggle('is-paused', v);
-    btn.setAttribute('aria-label', `${v ? 'Play' : 'Pause'} ${label}`);
-    btn.title = `${v ? 'Play' : 'Pause'} ${label}`;
+    btn.setAttribute('aria-label', playLabel(v, label));
+    btn.title = playLabel(v, label);
     ctrls.forEach(c => { try { v ? c.pause?.() : c.resume?.(); } catch (_) {} });
     // a CSS transition in flight (a pointer gliding) stops where it is, then carries on
     if (typeof CSSTransition === 'function') {

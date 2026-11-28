@@ -53,6 +53,11 @@
 import fx from '../../effects/fx.js';
 import { photoCredit, creditsLine, renderScale } from '../photo-kit/photo.js';
 
+// "Play animation" / "Pause animation" in the page's language (<html lang>); English for any language not listed here
+const playLabel = (play, what = 'animation') => {
+  const de = typeof document !== 'undefined' && /^de\b/i.test(document.documentElement.lang || '');
+  return (de ? [what === 'animation' ? 'Animation' : what, play ? 'abspielen' : 'pausieren'] : [play ? 'Play' : 'Pause', what]).filter(Boolean).join(' ');
+};
 export const { color, normalizePalette, readPalette, GLSL_LIB } = fx;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 export { clamp };
@@ -878,9 +883,9 @@ export function stage(el, spec) {
     p.paused = [...p.set].every(x => x.paused);
     const name = spec.name || 'animation';
     p.btn.innerHTML = p.paused ? PLAY_SVG : PAUSE_SVG;
-    p.btn.setAttribute('aria-label', `${p.paused ? 'Play' : 'Pause'} ${name}`);
+    p.btn.setAttribute('aria-label', playLabel(p.paused, name));
     p.btn.setAttribute('aria-pressed', String(p.paused));
-    p.btn.title = p.paused ? 'Play' : 'Pause';
+    p.btn.title = playLabel(p.paused, '');
   }
   queueMicrotask(syncPause);
 

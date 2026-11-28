@@ -68,6 +68,11 @@
   keeps the first size.
 */
 
+// "Play animation" / "Pause animation" in the page's language (<html lang>); English for any language not listed here
+const playLabel = (play, what = 'animation') => {
+  const de = typeof document !== 'undefined' && /^de\b/i.test(document.documentElement.lang || '');
+  return (de ? [what === 'animation' ? 'Animation' : what, play ? 'abspielen' : 'pausieren'] : [play ? 'Play' : 'Pause', what]).filter(Boolean).join(' ');
+};
 const NS = 'http://www.w3.org/2000/svg';
 const HERE = import.meta.url;
 const ICON_BASE = new URL('../icons/', HERE).href;
@@ -1576,7 +1581,7 @@ class Diagram {
     }
     const paused = this.userPaused;
     b.setAttribute('aria-pressed', paused ? 'true' : 'false');
-    b.setAttribute('aria-label', paused ? 'Play animation' : 'Pause animation');
+    b.setAttribute('aria-label', playLabel(paused));
     b.classList.toggle('is-paused', paused);
     const icon = paused ? '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M4 2.5v9l7.5-4.5z"/></svg>' : '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3.5 2.5h2.5v9H3.5zM8 2.5h2.5v9H8z"/></svg>';
     if (b.dataset.state !== String(paused)) { b.innerHTML = icon; b.dataset.state = String(paused); }

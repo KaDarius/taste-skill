@@ -20,6 +20,11 @@
   Every other ground is plain CSS.
 */
 (() => {
+  // "Play animation" / "Pause animation" in the page's language (<html lang>); English for any language not listed here
+  const playLabel = (play, what = 'animation') => {
+    const de = typeof document !== 'undefined' && /^de\b/i.test(document.documentElement.lang || '');
+    return (de ? [what === 'animation' ? 'Animation' : what, play ? 'abspielen' : 'pausieren'] : [play ? 'Play' : 'Pause', what]).filter(Boolean).join(' ');
+  };
   const root = document.documentElement;
   const get = n => getComputedStyle(root).getPropertyValue(n).trim();
   const hex = n => {
@@ -82,7 +87,7 @@
     if (el.hasAttribute('data-no-pause') || matchMedia('(prefers-reduced-motion: reduce)').matches || el.querySelector(':scope > .loop-pause')) return;
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'loop-pause';
-    const show = () => { const held = el.classList.contains('is-held'), label = (held ? 'Play' : 'Pause') + ' animation'; b.innerHTML = held ? ICON_PLAY : ICON_PAUSE; b.setAttribute('aria-label', label); b.title = label; };
+    const show = () => { const held = el.classList.contains('is-held'), label = playLabel(held); b.innerHTML = held ? ICON_PLAY : ICON_PAUSE; b.setAttribute('aria-label', label); b.title = label; };
     b.addEventListener('click', () => { el.classList.toggle('is-held'); show(); });
     show(); el.append(b);
   };

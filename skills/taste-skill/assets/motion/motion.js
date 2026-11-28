@@ -26,6 +26,11 @@
     preventDefault().
   Under prefers-reduced-motion: no entrance, no indicator travel, no tick, no loops, no restart.
 */
+// "Play animation" / "Pause animation" in the page's language (<html lang>); English for any language not listed here
+const playLabel = (play, what = 'animation') => {
+  const de = typeof document !== 'undefined' && /^de\b/i.test(document.documentElement.lang || '');
+  return (de ? [what === 'animation' ? 'Animation' : what, play ? 'abspielen' : 'pausieren'] : [play ? 'Play' : 'Pause', what]).filter(Boolean).join(' ');
+};
 const html = document.documentElement;
 const reducedQ = matchMedia('(prefers-reduced-motion: reduce)');
 const reduced = () => reducedQ.matches;
@@ -225,7 +230,7 @@ function pauseButton(loop) {
   btn.className = 'loop-pause m-own';
   const show = paused => {
     btn.innerHTML = paused ? ICON_PLAY : ICON_PAUSE;
-    btn.setAttribute('aria-label', `${paused ? 'Play' : 'Pause'} animation`);
+    btn.setAttribute('aria-label', playLabel(paused));
     btn.title = btn.getAttribute('aria-label');
     btn.classList.toggle('is-paused', paused);
   };

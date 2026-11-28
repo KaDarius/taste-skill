@@ -43,6 +43,11 @@
 */
 const BASE = new URL('./', import.meta.url);
 const reducedQuery = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+// "Play animation" / "Pause animation" in the page's language (<html lang>); English for any language not listed here
+const playLabel = (play, what = 'animation') => {
+  const de = typeof document !== 'undefined' && /^de\b/i.test(document.documentElement.lang || '');
+  return (de ? [what === 'animation' ? 'Animation' : what, play ? 'abspielen' : 'pausieren'] : [play ? 'Play' : 'Pause', what]).filter(Boolean).join(' ');
+};
 export const reduced = () => !!(reducedQuery && reducedQuery.matches);
 /** true when el sits under data-ui-still: it shows its finished picture and never cycles */
 export const isStill = el => !!(el && el.closest && el.closest('[data-ui-still]'));
@@ -200,7 +205,7 @@ export function pausable(box, ctl) {
     btn.className = 'ui-pause loop-pause';
     p = { btn, ctls: new Set(), paused: false, off: () => {} };
     const show = () => {
-      const label = `${p.paused ? 'Play' : 'Pause'} animation`;
+      const label = playLabel(p.paused);
       btn.innerHTML = p.paused ? ICON_PLAY : ICON_PAUSE;
       btn.setAttribute('aria-label', label);
       btn.title = label;

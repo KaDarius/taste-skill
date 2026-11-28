@@ -251,8 +251,8 @@ export default function init(root) {
     const label = btn.textContent;
     let t = 0;
     const copy = async () => {
-      try { await navigator.clipboard.writeText(btn.dataset.copy || (root.querySelector('address') || {}).innerText || ''); btn.textContent = 'Copied'; }
-      catch (_) { btn.textContent = 'Select and copy'; }
+      try { await navigator.clipboard.writeText(btn.dataset.copy || (root.querySelector('address') || {}).innerText || ''); btn.textContent = /^de\b/i.test(document.documentElement.lang || '') ? 'Kopiert' : 'Copied'; }
+      catch (_) { btn.textContent = /^de\b/i.test(document.documentElement.lang || '') ? 'Zum Kopieren markieren' : 'Select and copy'; }
       clearTimeout(t);
       t = setTimeout(() => { btn.textContent = label; }, 1600);
     };

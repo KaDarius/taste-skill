@@ -62,6 +62,8 @@
     and <html data-placeholders="n">; an effect id in more than two sections sets <html data-fx-repeat>.
 */
 const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+// the page's language (<html lang>) picks the strings this file writes: German and English; English for anything else
+const isDe = () => /^de\b/i.test(document.documentElement.lang || '');
 const HERE = new URL('./', import.meta.url);
 /* kind other (a cafe, a shop, a studio, a service firm) and a place: nothing moves by itself (MO-07) */
 const kindOther = () => {
@@ -91,8 +93,8 @@ function nav() {
       btn.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
       item.querySelector('.nav__link').after(btn);
     }
-    const label = item.querySelector('.nav__link')?.textContent.trim() || 'section';
-    btn.setAttribute('aria-label', `Show ${label} links`);
+    const label = item.querySelector('.nav__link')?.textContent.trim() || (isDe() ? 'Bereich' : 'section');
+    btn.setAttribute('aria-label', isDe() ? `${label}: Links anzeigen` : `Show ${label} links`);
     btn.setAttribute('aria-expanded', 'false');
     btn.addEventListener('click', () => {
       const open = !item.classList.contains('is-expanded');
@@ -160,8 +162,14 @@ function faq() {
 /* ------------------------------------------------------------------ opening hours
    today's row in the venue's time zone, from data-tz on the dl; never the visitor's clock */
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+// German day words, read as the English ones below: "Mo. bis Do.", "Montag–Freitag", "werktags", "täglich", "am Wochenende"
+const DE_DAYS = [[/\bwerktags\b/g, 'mon to fri'], [/\b(?:täglich|taeglich|jeden tag)\b/g, 'daily'], [/\b(?:am )?wochenenden?\b/g, 'sat and sun'],
+  [/\bbis\b/g, 'to'], [/\bund\b/g, 'and'], [/\bmontags?\b|\bmo\b/g, 'mon'], [/\bdienstags?\b|\bdi\b/g, 'tue'], [/\bmittwochs?\b|\bmi\b/g, 'wed'],
+  [/\bdonnerstags?\b|\bdo\b/g, 'thu'], [/\bfreitags?\b|\bfr\b/g, 'fri'], [/\bsamstags?\b|\bsa\b/g, 'sat'], [/\bsonntags?\b|\bso\b/g, 'sun']];
 function daySet(text) {
-  const t = String(text || '').toLowerCase().replace(/\bweekdays\b/g, 'mon to fri').replace(/\bweekends?\b/g, 'sat and sun');
+  let t = String(text || '').toLowerCase();
+  if (isDe()) for (const [re, to] of DE_DAYS) t = t.replace(re, to);
+  t = t.replace(/\bweekdays\b/g, 'mon to fri').replace(/\bweekends?\b/g, 'sat and sun');
   if (/\b(daily|every day|all week|mon(day)?\s*(?:-|–|to)\s*sun(day)?)\b/.test(t)) return new Set(DAYS);
   const hits = [...t.matchAll(/\b(sun|mon|tue|wed|thu|fri|sat)[a-z]*\.?/g)];
   if (!hits.length) return null;
@@ -200,6 +208,7 @@ function hours() {
    "Closed, opens Tuesday at 7:30" from the first dl.hours with data-tz, in the venue's time zone; its
    own text stays when the hours cannot be read (no data-tz, a row without times) */
 const DAY_NAMES = { sun: 'Sunday', mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday', fri: 'Friday', sat: 'Saturday' };
+const DAY_NAMES_DE = { sun: 'Sonntag', mon: 'Montag', tue: 'Dienstag', wed: 'Mittwoch', thu: 'Donnerstag', fri: 'Freitag', sat: 'Samstag' };
 function openNow() {
   const outs = document.querySelectorAll('[data-open-now]');
   const dl = document.querySelector('dl.hours[data-tz]');
@@ -219,19 +228,20 @@ function openNow() {
       const days = daySet(dt.dataset.days ? dt.dataset.days.replace(/,/g, ' and ') : dt.textContent);
       if (!days?.has(DAYS[day])) continue;
       const dd = dt.nextElementSibling;
-      const m = dd && dd.tagName === 'DD' && dd.textContent.match(/(\d{1,2})(?:[:.](\d{2}))?\s*(?:to|-|–|until)\s*(\d{1,2})(?:[:.](\d{2}))?/);
+      const m = dd && dd.tagName === 'DD' && dd.textContent.match(/(\d{1,2})(?:[:.](\d{2}))?\s*(?:to|-|–|until|bis)\s*(\d{1,2})(?:[:.](\d{2}))?/);
       return m ? { open: +m[1] * 60 + (+m[2] || 0), close: +m[3] * 60 + (+m[4] || 0), from: m[1] + (m[2] ? ':' + m[2] : ''), to: m[3] + (m[4] ? ':' + m[4] : ':00') } : { closed: true };
     }
     return null;
   };
   const t = span(today);
   let text = null;
-  if (t && !t.closed && nowMin >= t.open && nowMin < t.close) text = `Open now, until ${t.to}`;
+  if (t && !t.closed && nowMin >= t.open && nowMin < t.close) text = isDe() ? `Jetzt geöffnet, bis ${t.to} Uhr` : `Open now, until ${t.to}`;
   else {
     for (let k = 0; k < 8 && !text; k++) {
       const d = (today + k) % 7, s2 = span(d);
       if (!s2 || s2.closed || (k === 0 && nowMin >= s2.open)) continue;
-      text = `Closed, opens ${k === 0 ? 'today' : k === 1 ? 'tomorrow' : DAY_NAMES[DAYS[d]]} at ${s2.from}`;
+      text = isDe() ? `Geschlossen, öffnet ${k === 0 ? 'heute' : k === 1 ? 'morgen' : 'am ' + DAY_NAMES_DE[DAYS[d]]} um ${s2.from} Uhr`
+        : `Closed, opens ${k === 0 ? 'today' : k === 1 ? 'tomorrow' : DAY_NAMES[DAYS[d]]} at ${s2.from}`;
     }
   }
   if (text) outs.forEach(o => { o.textContent = text; });

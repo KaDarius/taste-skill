@@ -218,6 +218,15 @@ node <skill>/scripts/photos.mjs credits --out . --write     # the footer line an
   Every other picture is `loading="lazy"` and `decoding="async"`, `width` and `height` set, `sizes` set to the shown
   width. `--big id` adds the largest file to a full-bleed band only when it is within the 250 KB cap; `--lqip` puts the
   picture's 24px colours behind it.
+- A phone's crop and sharpness, for every photograph (the hero has its own 4:5 source above). At 390 the checker WARNs
+  `photo-crop` when a `cover` frame keeps under about 60% of the picture, and `photo-sharp` when a 3x phone screen would
+  get fewer than 2 file pixels per CSS pixel after the crop (3 for the page's first photograph); it reads the `srcset` the
+  way a 3x browser does, because the checks themselves render at 1x. A crop that cuts the subject gets a phone focus
+  beside the desktop one, the way the hero and the backgrounds have it:
+  `img { object-position: var(--pos, 50% 50%); }` and `@media (max-width: 639px) { img { object-position: var(--pos-m, var(--pos, 50% 50%)); } }`
+  with `style="--pos: 70% 40%; --pos-m: 50% 30%"` on the picture; a different framing altogether is a `<picture>` with a
+  `<source media="(max-width: 639px)">`. Sharpness is a wider file in the `srcset` (1170 wide or more for a full-width
+  phone picture) with `sizes` set to the shown width, within the file caps above.
 - A photograph in a nav menu or a tab panel drops `loading="lazy"`; neither holds more than it must (carousels and
   sideways rows are never built). `object-position` is the subject's place (`focus`), so a phone's square crop keeps the cup or the hand; a
   `wide` one (a row of three) keeps `--ratio: 66.7%` on its frame at every width.

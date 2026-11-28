@@ -11,6 +11,11 @@
   opts: speed px/s (36, 16-80), gap px between items (64).
 */
 export default function (root, opts, lib) {
+  // "Play animation" / "Pause animation" in the page's language (<html lang>); English for any language not listed here
+  const playLabel = (play, what = 'animation') => {
+    const de = typeof document !== 'undefined' && /^de\b/i.test(document.documentElement.lang || '');
+    return (de ? [what === 'animation' ? 'Animation' : what, play ? 'abspielen' : 'pausieren'] : [play ? 'Play' : 'Pause', what]).filter(Boolean).join(' ');
+  };
   const track = root.querySelector('.mo-mq__track') || root.firstElementChild;
   if (!track) return {};
   root.classList.add('mo-mq');
@@ -28,7 +33,7 @@ export default function (root, opts, lib) {
   pause.type = 'button';
   pause.className = 'loop-pause mo-mq__pause';
   const icon = on => `<svg viewBox="0 0 14 14" aria-hidden="true">${on ? '<path d="M3 2h3v10H3zM8 2h3v10H8z"/>' : '<path d="M4 2l8 5-8 5z"/>'}</svg>`;
-  const setPaused = p => { root.classList.toggle('is-paused', p); pause.setAttribute('aria-label', p ? 'Play' : 'Pause'); pause.innerHTML = icon(!p); };
+  const setPaused = p => { root.classList.toggle('is-paused', p); pause.setAttribute('aria-label', playLabel(p, '')); pause.innerHTML = icon(!p); };
   setPaused(false);
   pause.addEventListener('click', () => setPaused(!root.classList.contains('is-paused')));
   root.append(pause);
