@@ -49,6 +49,7 @@
   linked after the :root block.
 */
 import fs from 'node:fs';
+import { safeMkdir, safeWrite } from './safe-fs.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { color } from '../assets/effects/fx.js';
@@ -74,8 +75,8 @@ function readHistory(file) {
   return h;
 }
 function writeHistory(file, h) {
-  fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(h, null, 2));
+  safeMkdir(path.dirname(path.resolve(file)));
+  safeWrite(file, JSON.stringify(h, null, 2));
 }
 // fresh ones first in a random order, then the recent ones, the oldest first: n of them
 function drawFresh(list, n, recent) {
@@ -95,7 +96,7 @@ function readRecent() {
 }
 function writeRecent(r) {
   if (!r) return;
-  try { fs.mkdirSync(path.dirname(RECENT_FILE), { recursive: true }); fs.writeFileSync(RECENT_FILE, JSON.stringify(r, null, 1) + '\n'); } catch { /* optional: never stop a deal over it */ }
+  try { safeMkdir(path.dirname(RECENT_FILE)); safeWrite(RECENT_FILE, JSON.stringify(r, null, 1) + '\n'); } catch { /* optional: never stop a deal over it */ }
 }
 
 // ---------------------------------------------------------------- trades
@@ -227,10 +228,10 @@ if (cmd === 'deal') {
       // a build joined from below whose page is not there yet names this folder as its page (gate.mjs reads a folder as
       // its index.html), so the gate finds a page two folders down too
       if (home !== here && !m.url && !(typeof m.page === 'string' && m.page && fs.existsSync(path.resolve(home, m.page)))) { m.page = path.relative(home, here).split(path.sep).join('/'); changed = true; }
-      if (changed) fs.writeFileSync(marker, JSON.stringify(m, null, 1) + '\n');
+      if (changed) safeWrite(marker, JSON.stringify(m, null, 1) + '\n');
     } else if (home === here) {
-      fs.mkdirSync(dot, { recursive: true });
-      fs.writeFileSync(marker, JSON.stringify({ page: null, dir: process.cwd(), kind: page || null, start: new Date().toISOString(), by: 'start.mjs' }, null, 1) + '\n');
+      safeMkdir(dot);
+      safeWrite(marker, JSON.stringify({ page: null, dir: process.cwd(), kind: page || null, start: new Date().toISOString(), by: 'start.mjs' }, null, 1) + '\n');
       console.error(`start: the finish gate is armed in ${process.cwd()}; run start.mjs from the project folder (the one that holds the page)`);
     }
   } catch { /* the gate is optional: never stop a deal over it */ }

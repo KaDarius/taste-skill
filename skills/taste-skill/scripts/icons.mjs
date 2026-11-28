@@ -53,6 +53,8 @@
   run directly).
 */
 import fs from 'node:fs';
+import { PIPE_STDIO, pipeSocket } from './cdp-pipe.mjs';
+import { safeMkdir, safeWrite } from './safe-fs.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -331,7 +333,7 @@ async function fetchCmd(idsOverride, quiet) {
   }
   if (!ids.length) { console.error('icons: nothing to fetch (give ids, or --tag <tag>; icons.mjs list --tags shows the tags)'); process.exit(1); }
   { const o = path.resolve(out), c = path.resolve(CACHE), rl = path.relative(o, c); if (!rl || (!rl.startsWith('..') && !path.isAbsolute(rl))) { console.error(`icons: the cache (${c}) is inside --out (${o}) and would be published with the site: set TASTE_SKILL_ICON_CACHE to a folder outside it`); process.exit(1); } }
-  fs.mkdirSync(out, { recursive: true });
+  safeMkdir(out);
   const credFile = path.join(out, 'icons-credits.json');
   let credits = [];
   try { credits = JSON.parse(fs.readFileSync(credFile, 'utf8')); } catch {}
@@ -345,7 +347,7 @@ async function fetchCmd(idsOverride, quiet) {
       /* the decision is baked into the file, so diagram.js and any page read it and never guess again: data-ic is violet
          (print in the text colour), ink (a black mark: take the ink) or paper (a white mark) */
       const dataIc = r.set === 'ui' ? '' : r.violet && flag('mono') ? 'violet' : r.tone || '';   // violet (text colour in diagram.js) only when --mono asks for it
-      fs.writeFileSync(path.join(out, file), dataIc ? r.svg.replace(/^<svg /, '<svg data-ic="' + dataIc + '" ') : r.svg);
+      safeWrite(path.join(out, file), dataIc ? r.svg.replace(/^<svg /, '<svg data-ic="' + dataIc + '" ') : r.svg);
       const m = SETS[r.set];
       credits = credits.filter(c => c.file !== file);
       credits.push({ file, icon: `${r.set}:${r.name}`, name: r.title, kind: r.kind, source: `${m.pkg}@${m.ver}`, author: m.author, licence: m.licence, url: m.url, trademark: r.set !== 'ui' && r.set !== 'file', ...(r.brand && r.brand.url ? { markUrl: r.brand.url } : {}), ...(r.set === 'si' ? { colour: 'one-colour fallback in the brand hex' } : {}) });
@@ -379,7 +381,7 @@ async function fetchCmd(idsOverride, quiet) {
     } catch (e) { failed++; console.error(`icons: ${e.message}`); }
   }
   credits.sort((a, b) => a.file.localeCompare(b.file));
-  fs.writeFileSync(credFile, JSON.stringify(credits, null, 2) + '\n');
+  safeWrite(credFile, JSON.stringify(credits, null, 2) + '\n');
   process.exit(failed ? 1 : 0);
 }
 
@@ -519,22 +521,28 @@ async function measureCmd() {
   }
   fs.rmSync(profile, { recursive: true, force: true });
   fs.mkdirSync(profile, { recursive: true });
-  const child = spawn(chromePath, ['--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--mute-audio', '--disable-gpu', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', 'about:blank'], { stdio: 'ignore' });
+  const child = spawn(chromePath, ['--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--mute-audio', '--disable-gpu', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', 'about:blank'], { stdio: PIPE_STDIO });
   const killChrome = () => { try { if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); else child.kill('SIGKILL'); } catch {} };
   try {
-    let port = 0;
-    for (let i = 0; i < 100 && !port; i++) { await new Promise(r => setTimeout(r, 150)); try { port = +fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]; } catch {} }
-    if (!port) throw new Error('Chrome did not start');
-    let target;
-    for (let i = 0; i < 50 && !target; i++) { try { target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(t => t.type === 'page'); } catch {} if (!target) await new Promise(r => setTimeout(r, 150)); }
-    if (!target) throw new Error('no page target');
-    const ws = new WebSocket(target.webSocketDebuggerUrl);
+    // CDP over the pipe Chrome was started with (no debugging port on the machine): the pipe is the browser's own
+    // endpoint, so the page is reached through a flat session
+    const ws = pipeSocket(child);
     await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
-    const send = expression => new Promise((res, rej) => {
-      const id = 1;
-      ws.onmessage = m => { const d = JSON.parse(m.data); if (d.id === id) d.error ? rej(new Error(d.error.message)) : d.result.exceptionDetails ? rej(new Error(d.result.exceptionDetails.text)) : res(d.result.result.value); };
-      ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true, awaitPromise: true } }));
+    let nid = 0;
+    const rpc = (method, params = {}, sessionId) => new Promise((res, rej) => {
+      const id = ++nid, prev = ws.onmessage;
+      ws.onmessage = m => { const d = JSON.parse(m.data); if (d.id !== id) return; ws.onmessage = prev; d.error ? rej(new Error(d.error.message)) : res(d.result); };
+      ws.send(JSON.stringify({ id, method, params, sessionId }));
     });
+    let target;
+    for (let i = 0; i < 50 && !target; i++) { try { target = (await rpc('Target.getTargets')).targetInfos.find(t => t.type === 'page'); } catch {} if (!target) await new Promise(r => setTimeout(r, 150)); }
+    if (!target) throw new Error('no page target');
+    const { sessionId } = await rpc('Target.attachToTarget', { targetId: target.targetId, flatten: true });
+    const send = async expression => {
+      const r = await rpc('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, sessionId);
+      if (r.exceptionDetails) throw new Error(r.exceptionDetails.text);
+      return r.result.value;
+    };
     const boxes = await send(`(() => { const out = {}; const host = document.createElement('div'); host.style.cssText = 'position:absolute;left:0;top:0;width:400px;height:400px;visibility:hidden'; document.body.appendChild(host);
       for (const it of ${JSON.stringify(items)}) { host.innerHTML = it.svg; const s = host.firstElementChild; try { const b = s.getBBox(); out[it.key] = [b.x, b.y, b.width, b.height]; } catch (e) {} }
       return out; })()`);

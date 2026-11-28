@@ -51,6 +51,8 @@
   sheet <out>/index.html. Chrome is closed by its own PID.
 */
 import fs from 'node:fs';
+import { PIPE_STDIO, pipeSocket } from './cdp-pipe.mjs';
+import { safeMkdir, safeWrite } from './safe-fs.mjs';
 import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
@@ -271,8 +273,8 @@ function cmdPick(a) {
   if (a.history && a.history !== true) {
     const at = new Date().toISOString();
     hist.moments = [...(hist.moments || []), ...out.picks.map(p => ({ id: p.id, at, seed: out.seed }))].slice(-200);
-    fs.mkdirSync(path.dirname(path.resolve(a.history)), { recursive: true });
-    fs.writeFileSync(a.history, JSON.stringify(hist, null, 1) + '\n');
+    safeMkdir(path.dirname(path.resolve(a.history)));
+    safeWrite(a.history, JSON.stringify(hist, null, 1) + '\n');
   }
   if (a.json) console.log(JSON.stringify({ seed: out.seed, page: pg.page, contexts: { page: ctx.n, moments: out.picks.reduce((t, p) => t + (p.webgl || 0), 0), budget: BUDGET }, picks: out.picks.map(p => ({ id: p.id, kind: p.kind, fits: p.fits, trigger: p.trigger, webgl: p.webgl, phone: p.phone, needs: p.needs })) }));
   else {
@@ -283,12 +285,24 @@ function cmdPick(a) {
 
 /* ------------------------------------------------------------------ serve */
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.json': 'application/json', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ico': 'image/x-icon', '.txt': 'text/plain' };
+// true path of `file` when it lies inside `root` (lexically, then once symlinks are resolved: a sibling folder sharing the root's
+// name prefix does not) or inside the kit's own folder (a project links the kit's assets/ into its site: install.sh, kit-clean), else null
+const KIT_DIR = (() => { try { return fs.realpathSync(path.resolve(import.meta.dirname, '..')); } catch { return null; } })();
+function realInside(root, file) {
+  try {
+    const r0 = path.resolve(root), l = path.resolve(file);
+    if (l !== r0 && !l.startsWith(r0 + path.sep)) return null;
+    const f = fs.realpathSync(l);
+    for (const r of [fs.realpathSync(r0), KIT_DIR]) if (r && (f === r || f.startsWith(r + path.sep))) return f;
+    return null;
+  } catch { return null; }
+}
 function server(port, root = ROOT) {
   const srv = http.createServer((req, res) => {
     let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
     if (p.endsWith('/')) p += 'index.html';
-    const file = path.join(root, p);
-    if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end('not found'); }
+    const file = realInside(root, path.join(root, p));
+    if (!file || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end('not found'); }
     res.writeHead(200, { 'content-type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'cache-control': 'no-store' });
     fs.createReadStream(file).pipe(res);
   });
@@ -343,24 +357,18 @@ async function cmdShoot(a) {
   let moments = idx.moments.filter(m => !only || only.includes(m.id));
   if (a.url && a.url !== true) { const rel = String(a.url).replace(/^\/+/, ''); moments = [{ id: path.basename(rel, '.html'), demo: rel, states: { start: { see: true, wait: 400 }, middle: { see: true, wait: 400 }, end: { see: true, wait: 900 } } }]; }
   if (!moments.length) die('shoot: no moment matches --only');
-  fs.mkdirSync(out, { recursive: true });
+  safeMkdir(out);
   fs.mkdirSync(profile, { recursive: true });
   const srv = await server(port);
-  const portFile = path.join(profile, 'DevToolsActivePort');
-  try { fs.rmSync(portFile); } catch { /* none */ }
   const W0 = widths[0], H0 = W0 < 600 ? 844 : 900;
-  const child = spawn(findChrome(), ['--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
+  const child = spawn(findChrome(), ['--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check',
     '--disable-extensions', '--hide-scrollbars', '--mute-audio', '--disable-gpu', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
-    `--window-size=${W0},${H0}`, 'about:blank'], { stdio: 'ignore', windowsHide: true });
+    `--window-size=${W0},${H0}`, 'about:blank'], { stdio: PIPE_STDIO, windowsHide: true });
   const kill = () => { if (child.exitCode != null) return; try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { try { child.kill(); } catch { /* gone */ } } };
   const guard = setTimeout(() => { console.error('shoot: timed out'); kill(); process.exit(2); }, 20 * 60 * 1000);
   const report = [];
   try {
-    let dport = null;
-    for (let i = 0; i < 150 && !dport; i++) { await sleep(100); try { dport = parseInt(fs.readFileSync(portFile, 'utf8'), 10) || null; } catch { /* not yet */ } }
-    if (!dport) throw new Error('Chrome did not start');
-    const ver = await (await fetch(`http://127.0.0.1:${dport}/json/version`)).json();
-    const ws = new WebSocket(ver.webSocketDebuggerUrl);
+    const ws = pipeSocket(child); // CDP over the pipe Chrome was started with: no debugging port on the machine
     await new Promise((r, j) => { ws.addEventListener('open', r, { once: true }); ws.addEventListener('error', j, { once: true }); });
     let id = 0; const pend = new Map(), subs = [];
     ws.addEventListener('message', e => { const m = JSON.parse(e.data); if (m.id && pend.has(m.id)) { pend.get(m.id)(m); pend.delete(m.id); } else subs.forEach(f => f(m)); });
@@ -421,7 +429,7 @@ async function cmdShoot(a) {
           await sleep(spec.wait ?? 400);
           const { data } = await S('Page.captureScreenshot', { format: 'png' });
           const name = `${m.id}-${W}-${st}${a.reduced ? '-reduced' : ''}.png`;
-          fs.writeFileSync(path.join(out, name), Buffer.from(data, 'base64'));
+          safeWrite(path.join(out, name), Buffer.from(data, 'base64'));
           if (a.probe && a.probe !== true) { try { console.log(`  probe: ${JSON.stringify(await ev(String(a.probe)))}`); } catch (e) { console.log(`  probe failed: ${e.message}`); } }
           const failed = await ev(`[...document.querySelectorAll('[data-moment-failed]')].map(e => e.dataset.moment + ': ' + e.dataset.momentFailed).join('; ')`);
           const gl = await ev(`document.querySelectorAll('canvas').length`);
@@ -450,8 +458,8 @@ async function cmdShoot(a) {
   const byMoment = new Map();
   report.forEach(r => { if (!byMoment.has(r.id)) byMoment.set(r.id, []); byMoment.get(r.id).push(r); });
   const sheet = `<!doctype html><html><head><meta charset="utf-8"><title>moment shots</title><style>body{margin:0;padding:24px;font:14px system-ui;background:#eee;color:#111}h2{font-weight:500;margin:32px 0 8px}div.row{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-start}figure{margin:0}img{display:block;border:1px solid #ccc;background:#fff;max-height:420px}figcaption{color:#555;font-size:12px;margin-top:4px}.bad{color:#b00}</style></head><body><h1 style="font-weight:500">Moments: ${moments.length} × ${widths.join('/')} × ${states.join('/')}${a.reduced ? ' (reduced motion)' : ''}</h1>${[...byMoment].map(([mid, rows]) => `<h2>${mid}</h2><div class="row">${rows.map(r => `<figure><img src="${r.file}" alt=""><figcaption>${r.w} · ${r.state}${r.failed ? ` <span class="bad">${r.failed}</span>` : ''}${r.logs.length ? ` <span class="bad">${r.logs.join(' | ')}</span>` : ''}</figcaption></figure>`).join('')}</div>`).join('')}</body></html>`;
-  fs.writeFileSync(path.join(out, 'index.html'), sheet);
-  fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify(report, null, 1));
+  safeWrite(path.join(out, 'index.html'), sheet);
+  safeWrite(path.join(out, 'report.json'), JSON.stringify(report, null, 1));
   console.log(`contact sheet: ${path.join(out, 'index.html')}`);
 }
 
@@ -468,7 +476,7 @@ function cmdSheet(a) {
   }
   const order = { start: 0, middle: 1, end: 2 };
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>moment shots</title><style>body{margin:0;padding:24px;font:14px system-ui;background:#eee;color:#111}h2{font-weight:500;margin:32px 0 8px}div.row{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-start}figure{margin:0}img{display:block;border:1px solid #ccc;background:#fff;max-height:420px}figcaption{color:#555;font-size:12px;margin-top:4px}</style></head><body><h1 style="font-weight:500">Moments: ${by.size} (${files.length} shots)</h1>${[...by].map(([id, rows]) => `<h2>${id}</h2><div class="row">${rows.sort((x, y) => (+y.w - +x.w) || (order[x.state.split('-')[0]] - order[y.state.split('-')[0]])).map(r => `<figure><img src="${r.file}" alt="" loading="lazy"><figcaption>${r.w} · ${r.state}</figcaption></figure>`).join('')}</div>`).join('')}</body></html>`;
-  fs.writeFileSync(path.join(out, 'index.html'), html);
+  safeWrite(path.join(out, 'index.html'), html);
   console.log(`contact sheet: ${path.join(out, 'index.html')} (${files.length} shots, ${by.size} moments)`);
 }
 

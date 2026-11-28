@@ -27,6 +27,8 @@
   Exit code 1 when any check FAILs, 2 when the run timed out (partial results are printed).
 */
 import fs from 'node:fs';
+import { PIPE_STDIO, pipeSocket } from './cdp-pipe.mjs';
+import { safeWrite } from './safe-fs.mjs';
 import path from 'node:path';
 import http from 'node:http';
 import zlib from 'node:zlib';
@@ -87,13 +89,25 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.
   '.mp4': 'video/mp4', '.webm': 'video/webm', '.txt': 'text/plain', '.ico': 'image/x-icon' };
 const GZ = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg', '.txt']);
 
+// true path of `file` when it lies inside `root` (lexically, then once symlinks are resolved: a sibling folder sharing the root's
+// name prefix does not) or inside the kit's own folder (a project links the kit's assets/ into its site: install.sh, kit-clean), else null
+const KIT_DIR = (() => { try { return fs.realpathSync(path.resolve(import.meta.dirname, '..')); } catch { return null; } })();
+function realInside(root, file) {
+  try {
+    const r0 = path.resolve(root), l = path.resolve(file);
+    if (l !== r0 && !l.startsWith(r0 + path.sep)) return null;
+    const f = fs.realpathSync(l);
+    for (const r of [fs.realpathSync(r0), KIT_DIR]) if (r && (f === r || f.startsWith(r + path.sep))) return f;
+    return null;
+  } catch { return null; }
+}
 async function serve(root) {
   const cache = new Map();
   const srv = http.createServer((req, res) => {
     let p = decodeURIComponent(req.url.split('?')[0]);
     if (p.endsWith('/')) p += 'index.html';
-    const file = path.join(root, p);
-    if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end('not found'); return; }
+    const file = realInside(root, path.join(root, p));
+    if (!file || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end('not found'); return; }
     const ext = path.extname(file).toLowerCase();
     const h = { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': 'no-store' };
     let body = fs.readFileSync(file);
@@ -353,7 +367,7 @@ function report(partial) {
     }
   }
   console.log(`\nSUMMARY ${label}: ${fails} FAIL, ${warns} WARN` + (partial ? '  (PARTIAL: timed out)' : '') + (fails ? '  -> FAIL' : warns ? '  -> WARN' : '  -> PASS'));
-  if (jsonOut) { try { fs.writeFileSync(jsonOut, JSON.stringify({ page: target, partial: !!partial, results }, null, 1)); } catch (e) { console.error('perf: could not write ' + jsonOut + ': ' + e.message); } }
+  if (jsonOut) { try { safeWrite(jsonOut, JSON.stringify({ page: target, partial: !!partial, results }, null, 1)); } catch (e) { console.error('perf: could not write ' + jsonOut + ': ' + e.message); } }
   return fails;
 }
 
@@ -384,21 +398,16 @@ fs.mkdirSync(profileBase, { recursive: true });
 for (const d of fs.readdirSync(profileBase)) if (/^run-\d+$/.test(d)) { try { fs.rmSync(path.join(profileBase, d), { recursive: true, force: true }); } catch { /* another run, or locked */ } }
 const profile = path.join(profileBase, 'run-' + process.pid);
 fs.mkdirSync(profile, { recursive: true });
-const portFile = path.join(profile, 'DevToolsActivePort');
 const loadBefore = await hostLoad();
-const child = spawn(findChrome(), ['--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--disable-extensions',
-  '--hide-scrollbars', '--mute-audio', '--disable-gpu', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--window-size=1440,900', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+const child = spawn(findChrome(), ['--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--disable-extensions',
+  '--hide-scrollbars', '--mute-audio', '--disable-gpu', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--window-size=1440,900', 'about:blank'], { stdio: PIPE_STDIO, windowsHide: true });
 const exited = new Promise(r => child.once('exit', r));
 const kill = () => { if (child.exitCode != null) return; try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { try { child.kill(); } catch { /* gone */ } } };
 // the guard scales with the work; on a timeout the results so far are printed, not lost
 const guard = setTimeout(() => { console.error('perf: timed out'); kill(); const f = report(true); process.exit(f ? 1 : 2); }, 150000 * widths.length * (RUNS + 1));
 let loadAfter = loadBefore;
 try {
-  let port = null;
-  for (let i = 0; i < 150 && !port; i++) { await sleep(100); try { port = parseInt(fs.readFileSync(portFile, 'utf8'), 10) || null; } catch { /* not yet */ } }
-  if (!port) throw new Error('Chrome did not start');
-  const ver = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
-  const ws = new WebSocket(ver.webSocketDebuggerUrl);
+  const ws = pipeSocket(child); // CDP over the pipe Chrome was started with: no debugging port on the machine
   await new Promise((r, j) => { ws.addEventListener('open', r, { once: true }); ws.addEventListener('error', j, { once: true }); });
   let id = 0; const pend = new Map(), subs = new Set();
   ws.addEventListener('message', e => { const m = JSON.parse(e.data); if (m.id && pend.has(m.id)) { pend.get(m.id)(m); pend.delete(m.id); } else subs.forEach(f => f(m)); });

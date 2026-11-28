@@ -278,12 +278,26 @@
 // not named index.html, so two pages in one folder keep their own), or to a temp folder for a URL: never into the current
 // directory.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync, statSync, createReadStream, readdirSync, unlinkSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync, statSync, createReadStream, readdirSync, unlinkSync, readFileSync, realpathSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename, extname, relative, sep, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PIPE_STDIO, pipeSocket } from './cdp-pipe.mjs';
+import { safeMkdir, safeWrite } from './safe-fs.mjs';
 import { inflateSync } from 'node:zlib';
+// true path of `file` when it lies inside `root` (lexically, then once symlinks are resolved: a sibling folder sharing the root's
+// name prefix does not) or inside the kit's own folder (a project links the kit's assets/ into its site: install.sh, kit-clean), else null
+const KIT_DIR = (() => { try { return realpathSync(resolve(import.meta.dirname, '..')); } catch { return null; } })();
+function realInside(root, file) {
+  try {
+    const r0 = resolve(root), l = resolve(file);
+    if (l !== r0 && !l.startsWith(r0 + sep)) return null;
+    const f = realpathSync(l);
+    for (const r of [realpathSync(r0), KIT_DIR]) if (r && (f === r || f.startsWith(r + sep))) return f;
+    return null;
+  } catch { return null; }
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const argv = process.argv.slice(2);
@@ -4583,6 +4597,7 @@ else {
       let f = resolve(join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname)));
       if (f !== root && !f.startsWith(root + sep)) { res.writeHead(403); return res.end(); }
       if (statSync(f).isDirectory()) f = join(f, 'index.html');
+      f = realInside(root, f); if (!f) { res.writeHead(403); return res.end(); } // a symlink out of the served folder (and out of the kit's own) is refused
       res.writeHead(200, { 'content-type': MIME[extname(f).toLowerCase()] || 'application/octet-stream', 'content-length': statSync(f).size, 'cache-control': 'no-store' });
       createReadStream(f).pipe(res);
     } catch { res.writeHead(404); res.end('not found'); }
@@ -4593,7 +4608,7 @@ else {
   // index.html keeps .taste-skill/consistency; about.html gets .taste-skill/consistency-about, so it never wipes index's crops
   outDir = resolve(OUT || join(dirname(file), '.taste-skill', basename(file) === 'index.html' ? 'consistency' : 'consistency-' + slug(basename(file, extname(file)))));
 }
-mkdirSync(outDir, { recursive: true });
+safeMkdir(outDir);
 for (const f of readdirSync(outDir)) if (/^(sweep-)?\d{3,4}-.+\.jpg$/.test(f)) unlinkSync(join(outDir, f));
 
 // ---------------------------------------------------------------- our own Chrome: own profile, stopped by its own PID
@@ -4618,12 +4633,12 @@ async function launch() {
   const dir = join(PROFILE, `run-${process.pid}-${Date.now().toString(36)}`);
   mkdirSync(dir, { recursive: true });
   const proc = spawn(exe, [
-    '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--no-first-run', '--no-default-browser-check',
+    '--headless=new', '--remote-debugging-pipe', `--user-data-dir=${dir}`, '--no-first-run', '--no-default-browser-check',
     '--mute-audio', '--hide-scrollbars', '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
     '--disable-backgrounding-occluded-windows', '--disable-features=Translate,MediaRouter', '--force-color-profile=srgb',
     '--autoplay-policy=no-user-gesture-required', '--disable-gpu', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disk-cache-size=16777216',
     '--window-size=1440,900', 'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  ], { stdio: PIPE_STDIO });
   const pid = proc.pid;
   let stopped = false;
   const stop = () => {
@@ -4648,20 +4663,16 @@ async function launch() {
   };
   process.once('exit', stop);
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(s, () => { stop(); process.exit(130); });
-  const ws = await new Promise((res, rej) => {
-    let buf = '';
-    // a busy machine (several builders, WebGL on the CPU) can take long to start Chrome: wait 60s
-    const t = setTimeout(() => rej(new Error('Chrome did not start within 60s')), 60000);
-    proc.stderr.on('data', (d) => { buf += d; const m = buf.match(/DevTools listening on (ws:\/\/\S+)/); if (m) { clearTimeout(t); res(m[1]); } });
-    proc.once('exit', (c) => { clearTimeout(t); rej(new Error('Chrome exited early (' + c + ')')); });
-  }).catch((e) => { stop(); throw e; });
+  // CDP over the pipe Chrome was started with (no debugging port on the machine); a Chrome that exits early closes it,
+  // and every send then fails with 'CDP socket closed'
+  const ws = pipeSocket(proc);
   return { ws, pid, stop, close };
 }
 
 class CDP {
   static async connect(wsUrl) {
     const c = new CDP(); c.n = 1; c.pending = new Map(); c.listeners = new Map();
-    c.ws = new WebSocket(wsUrl);
+    c.ws = typeof wsUrl === 'string' ? new WebSocket(wsUrl) : wsUrl;
     await new Promise((res, rej) => { c.ws.onopen = res; c.ws.onerror = () => rej(new Error('CDP socket failed')); });
     c.ws.onclose = () => { c.closed = true; for (const p of c.pending.values()) { clearTimeout(p.t); p.rej(new Error('CDP socket closed')); } c.pending.clear(); };
     c.ws.onmessage = (ev) => {
@@ -9737,7 +9748,7 @@ async function shaderLint(GI, base) {
     try {
       const x = new URL(u); if (x.origin !== origin) continue; // a library from a CDN is its own maker's
       let text = null;
-      if (server && serveRoot) { const f = resolve(join(serveRoot, decodeURIComponent(x.pathname))); if (f.startsWith(serveRoot) && existsSync(f) && statSync(f).size < 3e6) text = readFileSync(f, 'utf8'); }
+      if (server && serveRoot) { const f = resolve(join(serveRoot, decodeURIComponent(x.pathname))); if ((f === serveRoot || f.startsWith(serveRoot + sep)) && existsSync(f) && realInside(serveRoot, f) && statSync(f).size < 3e6) text = readFileSync(f, 'utf8'); }
       else { const r = await fetch(u); if (r.ok) text = (await r.text()).slice(0, 3e6); }
       if (!text) continue;
       const name = x.pathname.split('/').slice(-2).join('/');
@@ -10200,7 +10211,7 @@ async function cropTo(helper, shot, f, vw, vh, name) {
   const reg = region(f.rects, vw, vh); if (!reg) return;
   await helper.eval(`window.__h.use("shot", ${JSON.stringify(shot)})`);
   const b64 = await helper.eval(`window.__h.crop("shot", ${JSON.stringify(reg)}, ${JSON.stringify(f.rects)})`);
-  f.crop = name; writeFileSync(join(outDir, name), Buffer.from(b64, 'base64'));
+  f.crop = name; safeWrite(join(outDir, name), Buffer.from(b64, 'base64'));
 }
 
 const MOD_DONE = new Set(); // blocks told once a page
@@ -10249,7 +10260,7 @@ async function runWidth(cdp, helper, { w: width, h }, first) {
     TM('prescroll');
     // the page as the browser built it, for copy-lint (gate.mjs): a dev server or a built app writes its words with
     // a script, so its file or served shell holds none of them
-    if (first) await safe('rendered page', async () => writeFileSync(join(outDir, 'rendered.html'), '<!doctype html>\n' + await tab.eval('document.documentElement.outerHTML')));
+    if (first) await safe('rendered page', async () => safeWrite(join(outDir, 'rendered.html'), '<!doctype html>\n' + await tab.eval('document.documentElement.outerHTML')));
     await sleep(quick ? 1200 : 400);
     held = (await safe('held', () => tab.eval('window.__cc.findHeld()'))) || [];
     if (PROBE) console.log(`probe @${width}:`, JSON.stringify(await tab.eval(PROBE).catch((e) => e.message), null, 1));
@@ -10364,7 +10375,7 @@ async function runWidth(cdp, helper, { w: width, h }, first) {
       vw = m.vw; vh = m.vh; docWidth = Math.max(docWidth, m.docWidth); stopY[k] = m.scrollY; stops = k + 1;
       if (k === 0) secCount = m.sections.length;
       shots[k] = await tab.shot();
-      if (keepStops) writeFileSync(join(outDir, `${width}-stop-${String(k).padStart(2, '0')}.jpg`), Buffer.from(shots[k], 'base64'));
+      if (keepStops) safeWrite(join(outDir, `${width}-stop-${String(k).padStart(2, '0')}.jpg`), Buffer.from(shots[k], 'base64'));
       takePage(errors, m.errors, `stop ${k}: `);
       for (const f of m.findings) F.push(Object.assign(f, { stop: k }));
       for (const x of m.ink) inks.push(Object.assign(x, { stop: k }));
@@ -11452,7 +11463,7 @@ for (const c of ORDER) {
   const skipped = (report.notChecked || []).some((n) => n.startsWith(c) || (c === 'scroll-linked' && /scroll-linked/.test(n)) || (c === 'scroll-reveal' && /scroll-reveal/.test(n)) || (/^(hover-spill|hidden-visual|loop-pause|forms|reduced-motion)$/.test(c) && n === c));
   report.checks[c] = mine.some((f) => f.sev === 'FAIL') ? 'FAIL' : mine.length ? 'WARN' : skipped || missed.length === WIDTHS.length ? 'not checked' : 'PASS';
 }
-writeFileSync(join(outDir, 'report.json'), JSON.stringify(report, null, 1));
+safeWrite(join(outDir, 'report.json'), JSON.stringify(report, null, 1));
 if (asJson) console.log(JSON.stringify(report, null, 1));
 else {
   const line = (x, at) => `  ${x.sev.padEnd(4)} ${x.check.padEnd(15)} ${at ? `[${at}] ` : ''}${x.sel}${x.text ? `  "${x.text.slice(0, 40)}"` : ''}\n       ${x.msg}${x.crop ? `  [${x.crop}]` : ''}\n       fix: ${x.fix}`;

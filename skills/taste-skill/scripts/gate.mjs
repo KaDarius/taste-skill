@@ -87,6 +87,7 @@
   entry alone keeps the file's time, so the 24-hour idle rule still reads the build's own last change.
 */
 import fs from 'node:fs';
+import { safeMkdir, safeWrite } from './safe-fs.mjs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
@@ -171,7 +172,7 @@ const base = path.resolve(typeof input.cwd === 'string' && input.cwd ? input.cwd
 
 // a PowerShell write puts a BOM before the JSON
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); } catch { return d; } };
-const writeJson = (f, v) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(v, null, 1) + '\n'); };
+const writeJson = (f, v) => { safeMkdir(path.dirname(f)); safeWrite(f, JSON.stringify(v, null, 1) + '\n'); };
 const slash = p => p.split(path.sep).join('/');
 
 // ---------------------------------------------------------------- the project folder

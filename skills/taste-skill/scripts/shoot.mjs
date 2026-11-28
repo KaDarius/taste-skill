@@ -50,12 +50,27 @@
   768x1024) and a phone (390x844), so a hero sized to the screen is shot as that device shows it.
 */
 import fs from 'node:fs';
+import { PIPE_STDIO, pipeSocket } from './cdp-pipe.mjs';
+import { safeMkdir, safeWrite } from './safe-fs.mjs';
 import path from 'node:path';
 import os from 'node:os';
 import zlib from 'node:zlib';
 import { spawn, execFileSync } from 'node:child_process';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
+
+// true path of `file` when it lies inside `root` (lexically, then once symlinks are resolved: a sibling folder sharing the root's
+// name prefix does not) or inside the kit's own folder (a project links the kit's assets/ into its site: install.sh, kit-clean), else null
+const KIT_DIR = (() => { try { return fs.realpathSync(path.resolve(import.meta.dirname, '..')); } catch { return null; } })();
+function realInside(root, file) {
+  try {
+    const r0 = path.resolve(root), l = path.resolve(file);
+    if (l !== r0 && !l.startsWith(r0 + path.sep)) return null;
+    const f = fs.realpathSync(l);
+    for (const r of [fs.realpathSync(r0), KIT_DIR]) if (r && (f === r || f.startsWith(r + path.sep))) return f;
+    return null;
+  } catch { return null; }
+}
 
 const args = process.argv.slice(2);
 const opt = (k, d) => { const i = args.indexOf('--' + k); return i < 0 ? d : (args[i + 1] && !args[i + 1].startsWith('--') ? args[i + 1] : true); };
@@ -99,6 +114,7 @@ if (!/^https?:\/\//i.test(url)) {
       let f = path.resolve(path.join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname)));
       if (f !== root && !f.startsWith(root + path.sep)) { res.writeHead(403); return res.end(); }
       if (fs.statSync(f).isDirectory()) f = path.join(f, 'index.html');
+      f = realInside(root, f); if (!f) { res.writeHead(403); return res.end(); }
       res.writeHead(200, { 'content-type': MIME[path.extname(f).toLowerCase()] || 'application/octet-stream', 'content-length': fs.statSync(f).size, 'cache-control': 'no-store' });
       fs.createReadStream(f).pipe(res);
     } catch { res.writeHead(404); res.end('not found'); }
@@ -252,7 +268,7 @@ async function tilesOf(page, outDir, o) {
   const view = o.view || (W < 600 ? 'mobile' : W === 1440 ? 'desktop' : null);
   if (!view) return null;
   const out = path.resolve(outDir);
-  fs.mkdirSync(out, { recursive: true });
+  safeMkdir(out);
   for (const f of fs.readdirSync(out)) if (new RegExp(`^${view}-sec-\\d{2,}-[a-z]\\.jpg$`).test(f)) fs.rmSync(path.join(out, f), { force: true });
   // one pass down the page so lazy images and load-on-view content arrive, then back to the top
   // one screen is exactly o.height (900 at 1440x900, 844 at 390x844: the unit consistency.mjs section-height measures in); a
@@ -293,7 +309,7 @@ async function tilesOf(page, outDir, o) {
       const clipH = Math.min(info.H - cut, Math.max(1, s.top + s.h - (at + cut)));
       const shot = cut > 0 ? { format: 'jpeg', quality: 78, clip: { x: 0, y: at + cut, width: info.vw, height: clipH, scale: 1 } } : { format: 'jpeg', quality: 78 };
       const { data } = await page.send('Page.captureScreenshot', shot);
-      fs.writeFileSync(path.join(out, file), Buffer.from(data, 'base64'));
+      safeWrite(path.join(out, file), Buffer.from(data, 'base64'));
       tiles.push(cut > 0 ? { file, scrollY: at, cutTop: cut, height: clipH } : { file, scrollY: at });
     }
     sections.push({ n: i + 1, ...s, hScreens: Math.round((s.h / info.H) * 100) / 100, offGrid: Math.round(((s.h / info.H) % 1) * info.H), tiles });
@@ -309,28 +325,22 @@ async function tilesOf(page, outDir, o) {
   report.url = url;
   report.at = new Date().toISOString();
   report.views[view] = { width: W, height: info.H, navH: info.navH, scrollHeight: info.scrollHeight, screens: Math.round((info.scrollHeight / info.H) * 100) / 100, sections, consoleErrors: (o.logs || []).slice(0, 10) };
-  fs.writeFileSync(jf, JSON.stringify(report, null, 1));
+  safeWrite(jf, JSON.stringify(report, null, 1));
   const v = report.views[view];
   return { view, ...v, line: `${view}: ${v.sections.length} sections, ${v.screens} screens, navH ${v.navH}, tiles ${v.sections.reduce((a, s) => a + s.tiles.length, 0)}; heights ${v.sections.map((s) => s.hScreens).join(' ')}` };
 }
 /* ---------------------------------------------------------------- Chrome */
 const profile = inProject(profileArg, 'shoot');
 fs.mkdirSync(profile, { recursive: true });
-const portFile = path.join(profile, 'DevToolsActivePort');
-try { fs.rmSync(portFile); } catch { /* none */ }
-const child = spawn(findChrome(), ['--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-port=0', '--no-first-run',
+const child = spawn(findChrome(), ['--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--no-first-run',
   '--no-default-browser-check', '--disable-extensions', '--hide-scrollbars', '--mute-audio', '--disable-gpu', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
-  `--window-size=${W},${VH}`, 'about:blank'], { stdio: 'ignore', windowsHide: true });
+  `--window-size=${W},${VH}`, 'about:blank'], { stdio: PIPE_STDIO, windowsHide: true });
 const kill = () => { if (child.exitCode != null) return; try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { try { child.kill(); } catch { /* gone */ } } };
 const noTiles = !!opt('no-tiles'), tilesDir = opt('tiles', null);
 const guard = setTimeout(() => { console.error('shoot: timed out'); kill(); process.exit(2); }, noTiles ? 300000 : 480000); // screens wait for their pictures and effects: a long page needs the time
 
 try {
-  let port = null;
-  for (let i = 0; i < 150 && !port; i++) { await sleep(100); try { port = parseInt(fs.readFileSync(portFile, 'utf8'), 10) || null; } catch { /* not yet */ } }
-  if (!port) throw new Error('Chrome did not start');
-  const ver = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
-  const ws = new WebSocket(ver.webSocketDebuggerUrl);
+  const ws = pipeSocket(child); // CDP over the pipe Chrome was started with: no debugging port on the machine
   await new Promise((r, j) => { ws.addEventListener('open', r, { once: true }); ws.addEventListener('error', j, { once: true }); });
   let id = 0; const pend = new Map(), subs = [], logs = [];
   ws.addEventListener('message', e => { const m = JSON.parse(e.data); if (m.id && pend.has(m.id)) { pend.get(m.id)(m); pend.delete(m.id); } else subs.forEach(f => f(m)); });
@@ -468,8 +478,8 @@ try {
   }
   // rows that could not be reached are drawn as a hatched band, never left transparent
   for (const [a, b] of gaps) for (let yy = a; yy < Math.min(b, HI); yy++) for (let x = 0; x < W; x++) { const o = (yy * W + x) * 4, on = ((x + yy) >> 4) & 1; px[o] = on ? 230 : 200; px[o + 1] = on ? 60 : 40; px[o + 2] = on ? 60 : 40; px[o + 3] = 255; }
-  fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
-  fs.writeFileSync(out, encodePNG(W, HI, px));
+  safeMkdir(path.dirname(path.resolve(out)));
+  safeWrite(out, encodePNG(W, HI, px));
   console.log(`saved ${out} (${W}x${HI}, ${shots.length} screens)${overflowX ? '\nWARNING: the page scrolls sideways at this width' : ''}${gaps.length ? `\nWARNING: rows ${gaps.map(([a, b]) => `${a}-${b}`).join(', ')} could not be scrolled to (drawn hatched red)` : ''}${slow.size ? `\nWARNING: still loading 3 s after they came on screen (their frames may show empty): ${[...slow].join(', ')}` : ''}${ghosts.size ? `\nWARNING: loaded but invisible on screen (under 0.1 opacity or hidden: their frames show only the ground): ${[...ghosts].join(', ')}` : ''}${cut ? `\nWARNING: the page is ${cut}px tall and the picture stops at ${CAP}px: its end (the closing call, the footer) is not in it` : ''}${tileLine}`);
   if (logs.length) console.log(logs.slice(0, 8).join('\n'));
 } catch (e) {

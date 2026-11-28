@@ -75,6 +75,7 @@
   the library holds nothing of (the Lake District) deals no land, never another place's.
 */
 import fs from 'node:fs';
+import { safeMkdir, safeWrite, safeCopy } from './safe-fs.mjs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -128,7 +129,7 @@ function readRecent() {
 }
 function writeRecent(r) {
   if (!r) return;
-  try { fs.mkdirSync(path.dirname(RECENT_FILE), { recursive: true }); fs.writeFileSync(RECENT_FILE, JSON.stringify(r, null, 1) + '\n'); } catch { /* optional: never stop a deal over it */ }
+  try { safeMkdir(path.dirname(RECENT_FILE)); safeWrite(RECENT_FILE, JSON.stringify(r, null, 1) + '\n'); } catch { /* optional: never stop a deal over it */ }
 }
 // how lately and how often another build used each frame: the last 6 deals of this trade (the last one counts 6, the
 // oldest 1) and the last 60 frames fetched anywhere (1 each); a frame with no score is fresh
@@ -309,8 +310,8 @@ function writeHistory(file, hist, deal) {
   hist.data.photos = [...hist.deals, deal].slice(-40);
   // the file is shared with start.mjs, which reads palettes and types without a default
   for (const k of ['palettes', 'types']) if (!Array.isArray(hist.data[k])) hist.data[k] = [];
-  fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(hist.data, null, 1) + '\n');
+  safeMkdir(path.dirname(path.resolve(file)));
+  safeWrite(file, JSON.stringify(hist.data, null, 1) + '\n');
 }
 
 // ------------------------------------------------------------------ pick
@@ -715,8 +716,8 @@ async function searchCmd() {
     try { store = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* new */ }
     const ids = new Set(keep.map((p) => p.id));
     store.photos = [...(store.photos || []).filter((p) => !ids.has(p.id)), ...keep];
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(store, null, 1) + '\n');
+    safeMkdir(path.dirname(file));
+    safeWrite(file, JSON.stringify(store, null, 1) + '\n');
   }
   if (opt('json')) { console.log(JSON.stringify({ queries, photos: keep, failed }, null, 1)); return; }
   console.log(`search: ${keep.length} candidate${keep.length === 1 ? '' : 's'} from Wikimedia Commons (JPEG, ${min}px wide or more, CC0, CC BY, CC BY-SA or public domain) for ${queries.map((q) => `"${q}"`).join(', ')}\n`);
@@ -858,7 +859,7 @@ async function fetchCmd() {
   const lqip = !!opt('lqip');
   const rel = String(opt('dir', 'assets/img')).replace(/\\/g, '/').replace(/\/$/, '');
   const dir = path.join(out, rel);
-  fs.mkdirSync(dir, { recursive: true });
+  safeMkdir(dir);
   const credFile = path.join(dir, 'credits.json');
   let cred = { note: 'Credits for the photographs in this folder: photos.mjs credits prints the footer block for the ones the pages use.', photos: [] };
   try { cred = JSON.parse(fs.readFileSync(credFile, 'utf8')); } catch { /* new */ }
@@ -882,7 +883,7 @@ async function fetchCmd() {
         use = [...new Map(use.map((f) => [f.w, f])).values()].sort((x, y) => x.w - y.w);
         for (const f of use) {
           const name = 'photo-' + id + '-' + f.w + path.extname(f.file);
-          fs.copyFileSync(path.join(LIB_DIR, f.file), path.join(dir, name));
+          safeCopy(path.join(LIB_DIR, f.file), path.join(dir, name));
           files.push({ file: name, w: f.w, kb: Math.round(fs.statSync(path.join(dir, name)).size / 1024) });
         }
       } else {
@@ -894,7 +895,7 @@ async function fetchCmd() {
           if (webp) buf = webp;
           const ext = webp ? '.webp' : '.jpg';
           const file = w === big ? 'photo-' + id + ext : 'photo-' + id + '-' + w + ext;
-          fs.writeFileSync(path.join(dir, file), buf);
+          safeWrite(path.join(dir, file), buf);
           files.push({ file, w, kb: Math.round(buf.length / 1024) });
           if (p.source === 'commons') await sleep(700); // Commons answers 429 to quick runs
         }
@@ -935,7 +936,7 @@ async function fetchCmd() {
     if (p.standIn) console.log('  a live search result: a STAND-IN for the client\'s own photograph; list it in the build report, write its alt text new');
     saved.push(id);
   }
-  fs.writeFileSync(credFile, JSON.stringify(cred, null, 1) + '\n');
+  safeWrite(credFile, JSON.stringify(cred, null, 1) + '\n');
   // the shared recent file: the next build on this machine puts these frames behind the fresh ones
   const recentLog = readRecent();
   if (recentLog && saved.length) { recentLog.fetched = [...(Array.isArray(recentLog.fetched) ? recentLog.fetched.filter((x) => !saved.includes(x)) : []), ...saved].slice(-120); writeRecent(recentLog); }
@@ -954,6 +955,8 @@ async function fetchCmd() {
 // the footer holds ONE line that links the credits page; the list of photographers, licences and source pages is a block of its own
 // (credits.html), never one link per photograph in the footer (a credit wall: the judges marked 18 and 20 links)
 const escH = (x) => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+// a credit's link is written into an href from a file in the site's own folder: only http(s) is a link, anything else (javascript:, data:) is not
+const safeUrl = (u) => (/^https?:\/\//i.test(String(u).trim()) ? String(u).trim() : '#');
 const creditSources = (list) => [...new Set(list.map((c) => c.source))].sort().join(' and ');
 function creditLine(list, href) {
   return '<a class="credits" href="' + escH(href) + '">Photographs via ' + creditSources(list) + '</a>';
@@ -962,8 +965,8 @@ function creditList(list) {
   const set = [...new Set(list.map((c) => c.source))];
   const via = (c) => (set.length > 1 ? (c.source === 'Unsplash' ? ' on Unsplash' : ', via Wikimedia Commons') : '');
   const items = list.map((c) => c.source === 'Wikimedia Commons'
-    ? '<li><a href="' + escH(c.page) + '">' + escH(c.by) + '</a>, <a href="' + escH(c.licenceUrl) + '">' + escH(c.licence) + '</a>' + (c.adapted ? ', adapted' : '') + via(c) + '</li>'
-    : '<li><a href="' + escH(c.page) + '">' + escH(c.by) + '</a>' + (c.adapted ? ', adapted' : '') + via(c) + '</li>');
+    ? '<li><a href="' + escH(safeUrl(c.page)) + '">' + escH(c.by) + '</a>, <a href="' + escH(safeUrl(c.licenceUrl)) + '">' + escH(c.licence) + '</a>' + (c.adapted ? ', adapted' : '') + via(c) + '</li>'
+    : '<li><a href="' + escH(safeUrl(c.page)) + '">' + escH(c.by) + '</a>' + (c.adapted ? ', adapted' : '') + via(c) + '</li>');
   return '<section class="credits-list" id="credits" aria-labelledby="credits-h">\n  <h1 id="credits-h">Photograph credits</h1>\n  <ul>\n    ' + items.join('\n    ') + '\n  </ul>\n</section>';
 }
 // the same list as plain text (a report, a README): the one footer line, then every photograph
@@ -1007,7 +1010,7 @@ function creditsCmd() {
   if (opt('text')) console.log(creditText(used));
   else if (opt('write')) {
     const brand = ((/<title>([^<:]*)/i.exec(html) || [])[1] || 'Home').trim() || 'Home';
-    fs.writeFileSync(path.join(out, href), creditsPage(out, href, used, brand));
+    safeWrite(path.join(out, href), creditsPage(out, href, used, brand));
     console.log('wrote ' + path.join(out, href) + ' (' + used.length + ' credits, in the site\'s legal-page shell)\n\nthe footer line, in the legal row (the only credit in the footer):\n' + line);
   } else {
     console.log('1. the footer line, in the legal row (replacing starter.html\'s credits block): ONE line, no credit per photograph\n\n' + line + '\n\n2. the list: its own page (' + href + ', or: node ' + cmdPath(path.join(HERE, 'photos.mjs')) + ' credits --out ' + cmdPath(out) + (opt('dir') && opt('dir') !== true ? ' --dir ' + opt('dir') : '') + ' --write) or a block outside the footer\n\n' + creditList(used));

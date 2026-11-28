@@ -33,6 +33,8 @@
   a beam, peaks), for slots that carry a big UI window, a screenshot or text.
 */
 import fs from 'node:fs';
+import { PIPE_STDIO, pipeSocket } from './cdp-pipe.mjs';
+import { safeMkdir, safeWrite } from './safe-fs.mjs';
 import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
@@ -225,8 +227,8 @@ async function pick(a) {
     const at = new Date().toISOString();
     hist.picks.push(...out.map(id => ({ id, at, seed })));
     hist.picks = hist.picks.slice(-500);
-    fs.mkdirSync(path.dirname(path.resolve(a.history)), { recursive: true });
-    fs.writeFileSync(a.history, JSON.stringify(hist, null, 1) + '\n');
+    safeMkdir(path.dirname(path.resolve(a.history)));
+    safeWrite(a.history, JSON.stringify(hist, null, 1) + '\n');
   }
   if (a.json) console.log(JSON.stringify({ seed, picks: slots ? dealt.picks : out }));
   else if (slots) out.forEach((id, i) => console.log(`${String(i + 1).padStart(2)}. ${slots[i].padEnd(6)} ${id}${dealt.picks[i].named ? '  (named)' : ''}`));
@@ -317,14 +319,14 @@ async function publish(a) {
     .replace('/*PRESETS*/', JSON.stringify(PRESETS));
   if (/(href|src)="\.\.\//.test(page)) die('publish: the page still points at ../ outside the assets block');
 
-  fs.mkdirSync(out, { recursive: true });
+  safeMkdir(out);
   // a fresh copy each time; screenshots in shots/ stay
   for (const n of ['index.html', 'files.json', ...PUBLISH_PARTS]) fs.rmSync(path.join(out, n), { recursive: true, force: true });
   const files = [];
   const put = (rel, data) => {
     const f = path.join(out, rel);
-    fs.mkdirSync(path.dirname(f), { recursive: true });
-    fs.writeFileSync(f, data);
+    safeMkdir(path.dirname(f));
+    safeWrite(f, data);
     if (rel !== 'index.html') files.push(rel);
   };
   put('index.html', page);
@@ -348,7 +350,7 @@ async function publish(a) {
 
   files.sort();
   const bytes = files.reduce((s, f) => s + fs.statSync(path.join(out, f)).size, fs.statSync(path.join(out, 'index.html')).size);
-  fs.writeFileSync(path.join(out, 'files.json'), JSON.stringify({ page: 'index.html', count: files.length, bytes, files }, null, 1) + '\n');
+  safeWrite(path.join(out, 'files.json'), JSON.stringify({ page: 'index.html', count: files.length, bytes, files }, null, 1) + '\n');
   const per = PUBLISH_PARTS.map(p => `${p} ${files.filter(f => f === p || f.startsWith(p + '/')).length}`).join(', ');
   console.log(`publish: ${out}${path.sep}index.html and ${files.length} files (${(bytes / 1024).toFixed(0)} KB): ${per}; list in files.json`);
   if (files.length > 255) console.log('publish: more than 255 files: publish the artifact in two calls to the same url (255 files per call)');
@@ -364,6 +366,18 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8', '.ico': 'image/x-icon',
 };
 
+// true path of `file` when it lies inside `root` (lexically, then once symlinks are resolved: a sibling folder sharing the root's
+// name prefix does not) or inside the kit's own folder (a project links the kit's assets/ into its site: install.sh, kit-clean), else null
+const KIT_DIR = (() => { try { return fs.realpathSync(path.resolve(import.meta.dirname, '..')); } catch { return null; } })();
+function realInside(root, file) {
+  try {
+    const r0 = path.resolve(root), l = path.resolve(file);
+    if (l !== r0 && !l.startsWith(r0 + path.sep)) return null;
+    const f = fs.realpathSync(l);
+    for (const r of [fs.realpathSync(r0), KIT_DIR]) if (r && (f === r || f.startsWith(r + path.sep))) return f;
+    return null;
+  } catch { return null; }
+}
 function serve(a) {
   const port = parseInt(a.port ?? 5230, 10);
   if (port === 3000) die('serve: port 3000 is reserved; use 5200-5299');
@@ -372,9 +386,11 @@ function serve(a) {
     let rel;
     try { rel = decodeURIComponent(new URL(req.url, 'http://x').pathname); } catch (_) { res.writeHead(400).end(); return; }
     let file = path.resolve(root, '.' + rel);
-    if (!file.startsWith(root)) { res.writeHead(403).end(); return; }
+    if (file !== root && !file.startsWith(root + path.sep)) { res.writeHead(403).end(); return; }
     if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
     if (!fs.existsSync(file)) { res.writeHead(404, { 'content-type': 'text/plain' }).end('not found'); return; }
+    file = realInside(root, file); // a symlink out of the served folder is refused
+    if (!file) { res.writeHead(403).end(); return; }
     res.writeHead(200, { 'content-type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'cache-control': 'no-store' });
     fs.createReadStream(file).pipe(res);
   });
@@ -426,23 +442,16 @@ async function launch(a) {
   const defaultProfile = () => process.env.TASTE_SKILL_TMP ? path.join(process.env.TASTE_SKILL_TMP, 'chrome', 'fx-' + process.pid) : path.join(os.tmpdir(), 'taste-skill-fx-' + process.pid);
   const profile = a.profile && a.profile !== true ? inProject(a.profile, 'fx') : path.resolve(defaultProfile());
   fs.mkdirSync(profile, { recursive: true });
-  const portFile = path.join(profile, 'DevToolsActivePort');
-  try { fs.rmSync(portFile); } catch (_) { /* none */ }
   const w = +(a.w || 1440), h = +(a.h || 900);
   const args = [
-    '--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
+    '--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check',
     '--disable-extensions', '--hide-scrollbars', '--mute-audio', '--disable-background-timer-throttling',
     '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', `--window-size=${w},${h}`,
   ];
   if (a.gpu) args.push('--enable-gpu', '--ignore-gpu-blocklist', '--use-angle=d3d11', '--enable-unsafe-webgpu');
   else args.push('--disable-gpu', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'); // WebGL on the CPU: several GPU Chromes at once crashed an integrated GPU
   args.push('about:blank');
-  const child = spawn(findChrome(), args, { stdio: 'ignore', windowsHide: true });
-  let port = null;
-  for (let i = 0; i < 150 && !port; i++) {
-    await sleep(100);
-    try { if (fs.existsSync(portFile)) port = parseInt(fs.readFileSync(portFile, 'utf8').split('\n')[0], 10) || null; } catch (_) { /* still being written */ }
-  }
+  const child = spawn(findChrome(), args, { stdio: PIPE_STDIO, windowsHide: true });
   const close = async (cdp) => {
     try { if (cdp) await Promise.race([cdp.send('Browser.close'), sleep(3000)]); } catch (_) { /* closing */ }
     for (let i = 0; i < 40 && child.exitCode == null; i++) await sleep(100);
@@ -450,9 +459,7 @@ async function launch(a) {
       try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch (_) { try { child.kill(); } catch (_) { /* gone */ } }
     }
   };
-  if (!port) { await close(null); die('Chrome did not start (no DevToolsActivePort)'); }
-  const ver = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
-  const ws = new WebSocket(ver.webSocketDebuggerUrl);
+  const ws = pipeSocket(child); // CDP over the pipe Chrome was started with: no debugging port on the machine
   await new Promise((res, rej) => { ws.addEventListener('open', res, { once: true }); ws.addEventListener('error', rej, { once: true }); });
   const cdp = new CDP(ws);
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
@@ -505,8 +512,8 @@ async function shot(a) {
     await sleep(+(a.wait || 1500));
     const rep = await b.evalJS(FX_REPORT);
     const { data } = await b.S('Page.captureScreenshot', { format: 'png' });
-    fs.mkdirSync(path.dirname(path.resolve(a.out)), { recursive: true });
-    fs.writeFileSync(a.out, Buffer.from(data, 'base64'));
+    safeMkdir(path.dirname(path.resolve(a.out)));
+    safeWrite(a.out, Buffer.from(data, 'base64'));
     console.log(`saved ${a.out}`);
     if (a.zoom) {
       // --zoom "x,y,w,h" [--factor 3]: also save an enlarged crop (nearest neighbour) as <out>-zoom.png
@@ -519,7 +526,7 @@ async function shot(a) {
         g.drawImage(im, ${x}, ${y}, ${zw}, ${zh}, 0, 0, c.width, c.height); res(c.toDataURL('image/png')); };
         im.src = 'data:image/png;base64,${data}'; })`);
       const zout = a.out.replace(/\.png$/i, '') + '-zoom.png';
-      fs.writeFileSync(zout, Buffer.from(url.split(',')[1], 'base64'));
+      safeWrite(zout, Buffer.from(url.split(',')[1], 'base64'));
       console.log(`saved ${zout}`);
     }
     console.log(`renderer: ${rep.renderer}`);
