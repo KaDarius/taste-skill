@@ -182,13 +182,18 @@ npx skills add https://github.com/Leonxlnx/taste-skill-classics --skill "high-en
 ## Common Questions
 
 **What does the skill need?**  
-Node 22 or newer and Chrome, Edge or Chromium; ffmpeg is optional (WebP photographs and the phone crop of a hero photograph). It installs nothing and uses no API keys. Bundled Commons photographs are stored locally; network access is used only when downloading additional photographs, Google Fonts or brand icons.
+Node 22 or newer and Chrome, Edge or Chromium; ffmpeg is optional (WebP photographs and the phone crop of a hero photograph). It installs nothing and uses no API keys. Bundled Commons photographs are stored locally. The skill's own network use is downloading additional photographs, Google Fonts and brand icons. The checks (`consistency.mjs`, `perf.mjs`, `shoot.mjs`, the finish gate and its Claude Code Stop hook) open only a local page, but they load it as a browser does: a stylesheet, script, font, image or frame that the page references on another host is requested from that host while the check runs. A page with no third-party references makes no such requests.
 
 **Where do the pictures come from, and can I use them?**  
 From the skill's vetted photograph library (`assets/photos/photos.json`, including bundled Wikimedia Commons WebP sets and Unsplash photographs) dealt by `scripts/photos.mjs`. Library frames are used for trade and material details (or marked explicitly as draft stand-ins when the client has no photographs yet), never passed off as the client's own room, staff or product, and credited in one expandable footer line (`photos.mjs credits`).
 
 **Does it work with React, Vue, Svelte, plain HTML?**  
 An empty folder gets a static page from `assets/starter.html`. An existing React, Vue, Svelte, Astro or Tailwind project is built in its own stack, with the kit served from its public folder; a Next.js brief is built as a static export. The browser checks run on the served or built page.
+
+**How do I have it review a page without changing it?**  
+Ask for a review and say that no code may change. The critique is step 6 of `SKILL.md` ("Check and look"): the checkers measure the page and the agent reads its own screenshots. `references/critique.md`, which a few older prompts name, belonged to 2.1 to 2.4 and no longer exists. For example:
+
+> Use the design-taste-frontend skill to review the landing page. Do not change any code. Run copy-lint, `consistency.mjs --out .taste-skill/before` and `check.mjs --shots .taste-skill/before/layout`, read every screenshot, list the findings with the checkers' measurements, and name the three changes that would move the page most.
 
 **When does a page get shaders or scroll effects?**  
 Shaders only on `software`, `tech` (technical hardware) and `gaming` pages, and always within a four-context WebGL budget with static phone and reduced-motion fallbacks. Places, shops, cafes, hotels, studios, services and everyday physical products stay calm: photographs, sharp typography and flat colour, with a hero entrance and one or two photo- or type-led moments in their own sections.

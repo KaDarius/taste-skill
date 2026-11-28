@@ -15,7 +15,10 @@ node <skill>/scripts/gate.mjs --start index.html --kind <kind> --category "<what
   with the server running when the gate runs) or its built page (`--start dist/index.html --root dist`).
   A built page is checked as built: rebuild before every gate run, or the round is spent on the old build.
   The gate opens only a local page: a file, or a URL on `localhost`, `127.0.0.1`, `[::1]`, `*.localhost`
-  or `*.test`.
+  or `*.test`. That limit is on the page itself: the browser loads what the page references as usual, so a
+  stylesheet, script, font, image or frame on another host (a CDN, say) is requested from that host while
+  the checks run, including when the Stop hook runs them. Keep a build's assets local to keep the checks
+  offline.
 - `--start` on a build whose rounds are still open does not reset them: it only updates the page, URL,
   root, kind, category and primary it checks. `--start --new` begins a new build. `--rounds N` (3 by
   default) is set only when a build begins.
